@@ -1,10 +1,22 @@
 import Foundation
 
 struct DeviceRecord: Identifiable, Codable {
-    var id: String { mac }
+    var id: String { projectName.lowercased() + "|" + mac }
+    var projectName: String { project ?? "Chưa phân dự án" }
     let mac: String
     let serial: String
     let scannedAt: Date
+    var project: String? = nil
+    var protectedPWD: Data? = nil
+    var syncedEndpoint: String? = nil
+}
+
+enum ProjectName {
+    static func parse(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        guard name.range(of: #"^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._()/&-]{0,79}$"#, options: .regularExpression) != nil else { return nil }
+        return name
+    }
 }
 
 enum LabelCode {
@@ -38,8 +50,8 @@ enum LabelCode {
 enum InventoryFile {
     static func csv(_ records: [DeviceRecord]) -> String {
         let iso = ISO8601DateFormatter()
-        let rows = records.map { [cell($0.mac), cell($0.serial), cell(iso.string(from: $0.scannedAt))].joined(separator: ",") }
-        return (["MAC,Serial,ScannedAtUTC"] + rows).joined(separator: "\r\n") + "\r\n"
+        let rows = records.map { [cell($0.projectName), cell($0.mac), cell($0.serial), cell(iso.string(from: $0.scannedAt))].joined(separator: ",") }
+        return (["Project,MAC,Serial,ScannedAtUTC"] + rows).joined(separator: "\r\n") + "\r\n"
     }
 
     private static func cell(_ value: String) -> String {

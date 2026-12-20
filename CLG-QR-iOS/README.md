@@ -1,16 +1,10 @@
 # CLG QR Kho (iPhone, iOS 16+)
-Camera sau tự nhận QR/mã vạch trong khung vàng, không cần chụp ảnh. Quét MAC, sau đó chỉ nhắm vào mã S/N riêng trên tem. Xác nhận S/N trước khi lưu. Không dùng luồng quét ba mã có PWD. Bản này lưu MAC, S/N và thời gian trên máy, báo MAC trùng và xuất CSV; chưa đồng bộ Google Sheets. Không lưu ảnh, không yêu cầu mật khẩu và không tự gửi dữ liệu ra mạng.
 
-## Thử bằng Xcode trên iPhone
-Mở `CLGQR.xcodeproj` trên macOS, chọn target CLGQR → Signing & Capabilities → Team, chọn iPhone rồi Run. Có thể dùng Apple Account cá nhân để thử trên thiết bị của mình; Apple giới hạn thời hạn hồ sơ ký miễn phí. Nếu mã định danh trùng, sửa `PRODUCT_BUNDLE_IDENTIFIER` trong `CLGQR/App.xcconfig`.
+Camera sau tự nhận QR/mã vạch trong khung vàng, không cần bấm chụp. Chọn dự án → quét MAC → S/N → PWD (nếu có) → lưu. App chống trùng theo dự án và giữ dữ liệu chưa gửi trên iPhone. PWD lưu cục bộ bằng CryptoKit và Keychain của iPhone có mã khóa. CSV không xuất PWD.
 
-## Nghiệm thu trên máy thật
-1. Cho phép Camera → hướng vào mã MAC riêng → app đọc không cần bấm chụp.
-2. Chọn quét S/N, chỉ hướng vào dòng S/N; đối chiếu số và xác nhận. Tem chứa nhiều mã: che mã PWD hoặc đưa riêng S/N vào khung.
-3. Quét lại MAC lần nữa → app phải báo trùng. Mở lại app → bản ghi vẫn còn. Tạo và chia sẻ CSV → chỉ có ba cột.
-4. Thử từ chối Camera → có hướng dẫn cấp quyền trong Cài đặt.
-5. Nếu tem thật không đọc được, kiểm tra mã vạch đang dùng và đối chiếu định dạng S/N. Không đưa mã PWD vào khung.
+Google Sheets là tùy chọn; xem [hướng dẫn kết nối](GoogleSheets/CAI-DAT.md). Khi anh bật cài đặt này, PWD gửi qua HTTPS và hiển thị dạng đọc được trong Sheet riêng tư. Không thử bằng PWD thật trước khi kiểm tra quyền chia sẻ.
 
-Lệnh test phần xử lý dữ liệu trên Mac: `swiftc CLGQR/Inventory.swift Tests/main.swift -o /tmp/clg-qr-tests && /tmp/clg-qr-tests`.
+## Chạy thử trên iPhone
+Mở `CLGQR.xcodeproj` trên Mac, chọn Team và iPhone thật rồi Run. Hoặc dùng IPA chưa ký từ GitHub Actions với phương thức ký hợp lệ. Không có khóa ký hay khóa đồng bộ trong kho mã.
 
-IPA chưa ký chỉ là gói build, không cài trực tiếp. Dùng phương thức ký hợp lệ của Apple cho thiết bị hoặc kênh phân phối tương ứng.
+Kiểm tra với tem giả: cấp quyền camera, lần lượt đưa từng mã vào khung, xác nhận thiết bị, quét MAC trùng trong cùng dự án, ngắt mạng thử lưu rồi kết nối lại. Kiểm tra PWD và các giá trị có số 0 đầu trong tab Google Sheets. Thiết bị cũ từ bản offline không tự chuyển vào dự án mới.

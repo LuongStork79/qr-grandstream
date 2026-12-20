@@ -1,4 +1,6 @@
 import Foundation
+import LocalAuthentication
+import UniformTypeIdentifiers
 import SwiftUI
 import UIKit
 
@@ -11,6 +13,15 @@ struct InventoryView: View {
     @State private var records: [DeviceRecord] = []
     @State private var mac: String?
     @State private var serial = ""
+    @AppStorage("clg.activeProject") private var activeProject = ""
+    @AppStorage("clg.sheetEndpoint") private var sheetEndpoint = ""
+    @State private var scanningProject: String?
+    @State private var pwd = ""
+    @State private var sheetSettings = false
+    @State private var syncRunning = false
+    @State private var syncNotice = ""
+    @State private var visiblePWD: String?
+    @State private var revealAlert = false
     @State private var mode: Mode = .mac
     @State private var camera = false
     @State private var notice = ""
@@ -18,7 +29,7 @@ struct InventoryView: View {
     @State private var readyAfter = Date.distantPast
     @State private var exportURL: URL?
 
-    private enum Mode { case mac, awaitSerial, serial, review }
+    private enum Mode { case mac, awaitSerial, serial, awaitPWD, pwd, review }
     private var database: URL {
         let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return folder.appendingPathComponent("CLGQR", isDirectory: true).appendingPathComponent("inventory.json")
@@ -27,6 +38,18 @@ struct InventoryView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Dự án") {
+                    TextField("Tên hoặc mã dự án", text: $activeProject)
+                        .disabled(scanningProject != nil)
+                    let names = Array(Set(records.compactMap(\.project))).sorted()
+                    if scanningProject == nil && !names.isEmpty {
+                        Menu("Chọn dự án đã lưu") {
+                            ForEach(names, id: \.self) { name in
+                                Button(name) { activeProject = name }
+                            }
+                        }
+                    }
+                }
                 Section("Quét thiết bị") {
                     if camera && scenePhase == .active {
                         GeometryReader { proxy in
@@ -40,13 +63,23 @@ struct InventoryView: View {
                         }
                         .frame(height: 240)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                        Text(mode == .mac ? "Đưa mã MAC vào khung vàng." : "Chỉ đưa mã S/N vào khung vàng, không đưa mã PWD.")
+                        Text(scanHint)
                             .font(.footnote)
                     }
                     if let mac { LabeledContent("MAC", value: mac) }
                     switch mode {
                     case .mac:
-                        if !camera { Button("Mở camera quét MAC") { camera = true } }
+                        if !camera {
+                            Button("Mở camera quét MAC") {
+                                guard let project = ProjectName.parse(activeProject) else {
+                                    notice = "Nhập tên dự án trước khi quét."
+                                    return
+                                }
+                                scanningProject = project
+                                notice = ""
+                                camera = true
+                            }
+                        }
                     case .awaitSerial:
                         Button("Mở camera quét S/N") {
                             mode = .serial
@@ -56,16 +89,28 @@ struct InventoryView: View {
                         }
                     case .serial:
                         if !camera { Button("Mở lại camera quét S/N") { camera = true } }
+                    case .awaitPWD:
+                        Button("Mở camera quét PWD") {
+                            mode = .pwd
+                            readyAfter = Date().addingTimeInterval(1)
+                            camera = true
+                        }
+                        Button("Tem không có PWD") { mode = .review }
+                    case .pwd:
+                        if !camera { Button("Mở lại camera quét PWD") { camera = true } }
                     case .review:
                         TextField("Serial", text: $serial)
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
-                        Text("Đối chiếu số trên màn hình với dòng S/N trên tem trước khi lưu.")
+                        SecureField("PWD (nếu có)", text: $pwd)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Text("Đối chiếu S/N và chắc chắn anh đã quét đúng dòng PWD trước khi lưu.")
                             .font(.footnote).foregroundStyle(.secondary)
-                        Button("Đúng S/N, lưu thiết bị", action: save)
+                        Button("Lưu thiết bị", action: save)
                             .disabled(!canWrite || LabelCode.serial("SN:" + serial) == nil)
                         Button("Quét lại S/N") {
-                            serial = ""
+                            serial = ""; pwd = ""
                             mode = .awaitSerial
                         }
                     }
@@ -77,12 +122,24 @@ struct InventoryView: View {
                     }
                 }
 
+                Section("Google Sheets") {
+                    Button("Kết nối Google Sheet") { sheetSettings = true }
+                    if !sheetEndpoint.isEmpty {
+                        Button(syncRunning ? "Đang đồng bộ…" : "Đồng bộ thiết bị chưa gửi") { Task { await sync() } }
+                            .disabled(syncRunning)
+                    }
+                    if !syncNotice.isEmpty { Text(syncNotice).font(.footnote) }
+                }
                 Section {
                     if records.isEmpty { Text("Chưa có thiết bị").foregroundStyle(.secondary) }
                     ForEach(records) { device in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(device.mac).font(.system(.body, design: .monospaced))
+                            Text(device.projectName).font(.subheadline)
                             Text("S/N: \(device.serial)").font(.subheadline)
+                            if device.protectedPWD != nil {
+                                Button("Xem PWD") { Task { await reveal(device) } }.buttonStyle(.borderless)
+                            }
                             Text(device.scannedAt.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -95,11 +152,31 @@ struct InventoryView: View {
                 } header: {
                     Text("Đã lưu trên iPhone • \(records.count)")
                 } footer: {
-                    Text("App không gửi dữ liệu lên mạng. Chỉ chia sẻ CSV khi anh chọn nơi nhận.")
+                    Text("CSV không có PWD. Nếu đã kết nối, PWD được ghi dạng đọc được trong Google Sheet của anh.")
                 }
             }
             .navigationTitle("CLG QR Kho")
             .onAppear(perform: load)
+            .sheet(isPresented: $sheetSettings) {
+                ConnectionSettings(endpoint: $sheetEndpoint) { Task { await sync() } }
+            }
+            .alert("PWD thiết bị", isPresented: $revealAlert) {
+                Button("Đóng") { visiblePWD = nil }
+            } message: {
+                Text(visiblePWD ?? "")
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background { visiblePWD = nil; revealAlert = false }
+            }
+        }
+    }
+
+    private var scanHint: String {
+        switch mode {
+        case .mac: return "Đưa mã MAC vào khung vàng."
+        case .serial: return "Chỉ đưa mã S/N vào khung vàng."
+        case .pwd: return "Chỉ đưa mã PWD vào khung vàng."
+        default: return ""
         }
     }
 
@@ -111,9 +188,11 @@ struct InventoryView: View {
         switch mode {
         case .mac:
             guard let value = LabelCode.mac(code) else { return }
-            if records.contains(where: { $0.mac == value }) {
+            guard let project = scanningProject else { return }
+            if records.contains(where: { $0.id == project.lowercased() + "|" + value }) {
                 notice = "MAC \(value) đã có trong danh sách."
                 camera = false
+                scanningProject = nil
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 return
             }
@@ -122,6 +201,11 @@ struct InventoryView: View {
         case .serial:
             guard let value = LabelCode.serial(code), LabelCode.mac(value) != mac else { return }
             serial = value
+            mode = .awaitPWD
+        case .pwd:
+            let value = code.replacingOccurrences(of: #"^(?i:PWD|PASSWORD)\s*[:=]\s*"#, with: "", options: .regularExpression)
+            guard validPWD(value), value != serial, LabelCode.mac(value) != mac else { return }
+            pwd = value
             mode = .review
         default: return
         }
@@ -131,7 +215,7 @@ struct InventoryView: View {
     }
 
     private func reset() {
-        mac = nil; serial = ""; mode = .mac; camera = false
+        mac = nil; serial = ""; pwd = ""; mode = .mac; camera = false; scanningProject = nil
         readyAfter = .distantPast; notice = ""
     }
 
@@ -145,20 +229,76 @@ struct InventoryView: View {
         }
     }
 
+    private func validPWD(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 && value.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
+    private func store(_ next: [DeviceRecord]) throws {
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(next).write(to: database, options: [.atomic, .completeFileProtection])
+        records = next
+    }
+
     private func save() {
-        guard canWrite, let mac, let value = LabelCode.serial("SN:" + serial), LabelCode.mac(value) != mac,
-              !records.contains(where: { $0.mac == mac }) else { return }
-        let next = [DeviceRecord(mac: mac, serial: value, scannedAt: Date())] + records
+        guard canWrite, let mac, let project = scanningProject,
+              let value = LabelCode.serial("SN:" + serial), LabelCode.mac(value) != mac,
+              !records.contains(where: { $0.id == project.lowercased() + "|" + mac }) else { return }
+        guard pwd.isEmpty || validPWD(pwd) else { notice = "PWD không hợp lệ. Kiểm tra lại tem."; return }
         do {
-            try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(next).write(to: database, options: [.atomic, .completeFileProtection])
-            records = next
+            let encrypted = pwd.isEmpty ? nil : try Secrets.protect(pwd)
+            try store([DeviceRecord(mac: mac, serial: value, scannedAt: Date(), project: project, protectedPWD: encrypted)] + records)
             exportURL = nil
             reset()
-            notice = "Đã lưu. Mở camera để quét thiết bị tiếp theo."
+            notice = "Đã lưu trên iPhone."
+            if !sheetEndpoint.isEmpty { Task { await sync() } }
         } catch {
-            notice = "Chưa lưu được thiết bị. Hãy thử lại."
+            notice = "Chưa lưu được. Nếu có PWD, cần cài mã khóa cho iPhone."
         }
+    }
+
+    @MainActor private func reveal(_ record: DeviceRecord) async {
+        guard let encrypted = record.protectedPWD else { return }
+        let auth = LAContext()
+        guard auth.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            notice = "Cài mã khóa iPhone để xem PWD."; return
+        }
+        do {
+            guard try await auth.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Xem PWD của thiết bị"), scenePhase == .active else { return }
+            visiblePWD = try Secrets.reveal(encrypted)
+            revealAlert = true
+        } catch { }
+    }
+
+    @MainActor private func sync() async {
+        guard !syncRunning, canWrite, let endpoint = SheetConfig.url(sheetEndpoint) else { return }
+        let secretName = "sheet-token:" + endpoint.absoluteString
+        guard let secret = try? Secrets.read(secretName), let token = String(data: secret, encoding: .utf8),
+              SheetConfig.validToken(token) else { syncNotice = "Thiếu khóa gửi dữ liệu. Mở Kết nối Google Sheet."; return }
+        syncRunning = true
+        defer { syncRunning = false }
+        let iso = ISO8601DateFormatter()
+        var total = 0
+        while let record = records.last(where: { $0.project != nil && $0.syncedEndpoint != endpoint.absoluteString }) {
+            do {
+                guard SheetConfig.url(sheetEndpoint) == endpoint else { break }
+                let plain = try record.protectedPWD.map { try Secrets.reveal($0) }
+                let row = SheetSync.Row(project: record.projectName, mac: record.mac, serial: record.serial,
+                                        scannedAt: iso.string(from: record.scannedAt), pwd: plain)
+                _ = try await SheetSync.send(row, to: endpoint, token: token)
+                guard let index = records.firstIndex(where: { $0.id == record.id }) else { break }
+                var next = records
+                next[index].syncedEndpoint = endpoint.absoluteString
+                try store(next)
+                total += 1
+            } catch ScanFailure.duplicate {
+                syncNotice = "MAC trùng trên Sheet: " + record.mac + ". Không ghi đè; kiểm tra dữ liệu trước khi đồng bộ tiếp."
+                return
+            } catch {
+                syncNotice = "Chưa đồng bộ hết. Dữ liệu vẫn ở iPhone; kiểm tra mạng, link và khóa gửi rồi thử lại."
+                return
+            }
+        }
+        syncNotice = total == 0 ? "Không còn thiết bị mới trong các dự án." : "Đã đồng bộ " + String(total) + " thiết bị."
     }
 
     private func prepareExport() {
@@ -167,5 +307,70 @@ struct InventoryView: View {
             try Data(InventoryFile.csv(records).utf8).write(to: url, options: [.atomic, .completeFileProtection])
             exportURL = url
         } catch { notice = "Chưa tạo được file CSV." }
+    }
+}
+
+struct ConnectionSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var endpoint: String
+    let onSaved: () -> Void
+    @State private var draftURL = ""
+    @State private var token = ""
+    @State private var checked = false
+    @State private var status = ""
+    @State private var inFlight = false
+    @State private var showNewKey = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Địa chỉ Apps Script") {
+                    TextField("https://script.google.com/macros/s/…/exec", text: $draftURL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    SecureField("Khóa gửi dữ liệu (SYNC_TOKEN)", text: $token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("Tạo khóa mới") { token = SheetConfig.generateToken(); showNewKey = true }
+                    if showNewKey {
+                        Button("Sao chép khóa để đặt trong Apps Script") {
+                            do {
+                                UIPasteboard.general.setItems([[UTType.plainText.identifier: token]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(90)])
+                            }
+                            showNewKey = false
+                        }
+                    }
+                }
+                Section("Quyền đọc PWD") {
+                    Toggle("Tôi xác nhận chỉ chia sẻ Sheet với người được phép xem PWD", isOn: $checked)
+                    Text("PWD trên Sheet đọc được như bình thường. Không bật quyền công khai hoặc chia sẻ qua liên kết.")
+                        .font(.footnote)
+                }
+                Button(inFlight ? "Đang kiểm tra…" : "Kiểm tra và kết nối") { Task { await activate() } }
+                    .disabled(!checked || inFlight)
+                if !status.isEmpty { Text(status).font(.footnote) }
+                if !endpoint.isEmpty {
+                    Button("Ngừng đồng bộ", role: .destructive) { endpoint = ""; dismiss() }
+                }
+            }
+            .navigationTitle("Google Sheets")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Đóng") { dismiss() } } }
+            .onAppear { draftURL = endpoint }
+        }
+    }
+
+    @MainActor private func activate() async {
+        guard let url = SheetConfig.url(draftURL), SheetConfig.validToken(token) else {
+            status = "Cần link /exec của Google và khóa 43 ký tự."; return
+        }
+        let secret = token
+        inFlight = true
+        defer { inFlight = false }
+        do {
+            _ = try await SheetSync.send(nil, to: url, token: secret)
+            try Secrets.write("sheet-token:" + url.absoluteString, Data(secret.utf8))
+            endpoint = url.absoluteString
+            token = ""
+            onSaved()
+            dismiss()
+        } catch { status = "Chưa kết nối được. Kiểm tra khóa, quyền Apps Script, ID Sheet và mã khóa iPhone." }
     }
 }
