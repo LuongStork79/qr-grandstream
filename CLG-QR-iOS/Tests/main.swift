@@ -1,0 +1,16 @@
+import Foundation
+
+assert(LabelCode.mac("MAC: aa-bb-cc-01-02-03") == "AA:BB:CC:01:02:03")
+assert(LabelCode.mac("001122334455") == "00:11:22:33:44:55")
+assert(LabelCode.mac("00:11-22:33-44:55") == nil)
+assert(LabelCode.mac("FFFFFFFFFFFF") == nil)
+assert(LabelCode.mac("PWD: ABC123") == nil)
+assert(LabelCode.serial("SN: CLG-2026-01") == "CLG-2026-01")
+assert(LabelCode.serial("123456789012") == "123456789012")
+assert(LabelCode.serial("SN: CLG0000001\nPWD: XXXXXX") == nil)
+assert(LabelCode.serial("PWD: A012345678") == nil)
+assert(InventoryFile.csv([]) == "MAC,Serial,ScannedAtUTC\r\n")
+let fixture = DeviceRecord(mac: "AA:BB:CC:01:02:03", serial: "CLG-2026-01", scannedAt: Date(timeIntervalSince1970: 0))
+assert(InventoryFile.csv([fixture]).contains("1970-01-01T00:00:00Z"))
+assert(try! JSONDecoder().decode(DeviceRecord.self, from: JSONEncoder().encode(fixture)).serial == fixture.serial)
+print("Inventory tests passed")

@@ -1,0 +1,41 @@
+name: Build CLG QR iOS
+on:
+  push:
+    branches: [ios-camera-build]
+    paths:
+      - 'CLG-QR-iOS/**'
+      - '.github/workflows/clg-qr-ios.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test inventory logic
+        working-directory: CLG-QR-iOS
+        run: |
+          swiftc CLGQR/Inventory.swift Tests/main.swift -o "$RUNNER_TEMP/clg-qr-tests"
+          "$RUNNER_TEMP/clg-qr-tests"
+      - name: Build iPhone app
+        working-directory: CLG-QR-iOS
+        run: |
+          xcodebuild -project CLGQR.xcodeproj -scheme CLGQR -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/clgqr-build" CODE_SIGNING_ALLOWED=NO build
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p "$RUNNER_TEMP/clgqr-package/Payload"
+          ditto "$RUNNER_TEMP/clgqr-build/Build/Products/Release-iphoneos/CLGQR.app" "$RUNNER_TEMP/clgqr-package/Payload/CLGQR.app"
+          /usr/libexec/PlistBuddy -c 'Print :NSCameraUsageDescription' "$RUNNER_TEMP/clgqr-package/Payload/CLGQR.app/Info.plist"
+          cd "$RUNNER_TEMP/clgqr-package"
+          zip -qr CLG-QR-Kho-unsigned.ipa Payload
+          unzip -tq CLG-QR-Kho-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLG-QR-Kho-unsigned
+          path: ${{ runner.temp }}/clgqr-package/CLG-QR-Kho-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

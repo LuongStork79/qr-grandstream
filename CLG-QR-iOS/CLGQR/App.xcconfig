@@ -1,0 +1,11 @@
+PRODUCT_NAME = CLGQR
+PRODUCT_BUNDLE_IDENTIFIER = vn.clgcom.qrkho
+CODE_SIGN_STYLE = Automatic
+TARGETED_DEVICE_FAMILY = 1
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = CLG QR Kho
+INFOPLIST_KEY_NSCameraUsageDescription = Quét mã MAC và S/N trên tem thiết bị.
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
