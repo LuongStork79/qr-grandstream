@@ -181,15 +181,7 @@ struct InventoryView: View {
             }
             .navigationTitle("CLG QR Kho")
             .onAppear(perform: load)
-            .task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    if Task.isCancelled { return }
-                    if scenePhase == .active && !sheetEndpoint.isEmpty && records.contains(where: {
-                        $0.project != nil && $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint
-                    }) { await sync() }
-                }
-            }
+            .task { await retryQueueWhileActive() }
             .fullScreenCover(isPresented: $batchPresented, onDismiss: finishBatchDismiss) {
                 batchScreen
             }
@@ -255,6 +247,7 @@ struct InventoryView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .task { await retryQueueWhileActive() }
         .onAppear { setScanAwake(scenePhase == .active) }
         .onDisappear { setScanAwake(false) }
     }
@@ -332,6 +325,16 @@ struct InventoryView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @MainActor private func retryQueueWhileActive() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            if Task.isCancelled { return }
+            if scenePhase == .active && !sheetEndpoint.isEmpty && records.contains(where: {
+                $0.project != nil && $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint
+            }) { await sync() }
+        }
     }
 
     private func setScanAwake(_ enabled: Bool) {
