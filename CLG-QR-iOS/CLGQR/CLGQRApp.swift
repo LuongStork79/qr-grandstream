@@ -43,7 +43,17 @@ struct InventoryView: View {
     @State private var notice = ""
     @State private var canWrite = true
     @State private var readyAfter = Date.distantPast
-    @State private var exportURL: URL?
+    @State private var reportCSV: URL?
+    @State private var reportPDF: URL?
+    @State private var reportNotice = ""
+    @State private var tab: DashboardTab = .devices
+    @State private var deviceQuery = ""
+    @State private var stateFilter: InventoryState?
+    @State private var newestFirst = true
+
+    private enum DashboardTab: Hashable { case summary, devices, reports, settings }
+    private let clgBlue = Color(red: 0.07, green: 0.43, blue: 0.84)
+    private let clgNavy = Color(red: 0.055, green: 0.11, blue: 0.22)
 
     private enum Mode { case mac, awaitSerial, serial, awaitPWD, pwd, review }
     private var database: URL {
@@ -52,26 +62,155 @@ struct InventoryView: View {
     }
 
     var body: some View {
+        TabView(selection: $tab) {
+            nav("Tổng quan") { dashboard }
+                .tabItem { Label("Tổng quan", systemImage: "square.grid.2x2") }.tag(DashboardTab.summary)
+            nav("Thiết bị") { deviceScreen }
+                .tabItem { Label("Thiết bị", systemImage: "shippingbox") }.tag(DashboardTab.devices)
+            nav("Báo cáo") { reportsScreen }
+                .tabItem { Label("Báo cáo", systemImage: "chart.bar.xaxis") }.tag(DashboardTab.reports)
+            nav("Cài đặt") { settingsScreen }
+                .tabItem { Label("Cài đặt", systemImage: "gearshape") }.tag(DashboardTab.settings)
+        }
+        .tint(clgBlue)
+            .onAppear(perform: load)
+            .task { await retryQueueWhileActive() }
+            .fullScreenCover(isPresented: $batchPresented, onDismiss: finishBatchDismiss) {
+                batchScreen
+            }
+            .sheet(isPresented: $sheetSettings) {
+                ConnectionSettings(endpoint: $sheetEndpoint) { Task { await sync() } }
+            }
+            .alert("PWD thiết bị", isPresented: $revealAlert) {
+                Button("Đóng") { visiblePWD = nil }
+            } message: {
+                Text(visiblePWD ?? "")
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .background {
+                    visiblePWD = nil; revealAlert = false; frameGate = StableFrame(); torchEnabled = false
+                }
+                setScanAwake(phase == .active && batchPresented)
+                if phase == .active && !sheetEndpoint.isEmpty && !records.isEmpty { Task { await sync() } }
+            }
+
+        .onChange(of: activeProject) { _ in clearReportExports() }
+        .onChange(of: sheetEndpoint) { _ in clearReportExports() }
+        .onChange(of: tab) { selected in
+            if selected != .devices && camera { camera = false }
+        }
+    }
+
+    private func nav<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
-            List {
-                Section("Dự án") {
-                    TextField("Tên hoặc mã dự án", text: $activeProject)
-                        .disabled(scanningProject != nil || batchProject != nil)
-                    let names = Array(Set(records.compactMap(\.project))).sorted()
-                    if scanningProject == nil && batchProject == nil && !names.isEmpty {
-                        Menu("Chọn dự án đã lưu") {
-                            ForEach(names, id: \.self) { name in
-                                Button(name) { activeProject = name }
-                            }
-                        }
+            content()
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(clgNavy, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+    }
+
+    private var projectNames: [String] {
+        var values: [String: String] = [:]
+        for record in records { values[record.projectName.lowercased()] = record.projectName }
+        return values.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var chosenProject: String {
+        activeProject.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+    }
+
+    private var selectedDevices: [DeviceRecord] {
+        records.filter { $0.projectName.precomposedStringWithCanonicalMapping.lowercased() == chosenProject.lowercased() }
+    }
+
+    private var projectPicker: some View {
+        Section {
+            HStack {
+                Image(systemName: "folder").foregroundStyle(clgBlue)
+                TextField("Tên hoặc mã dự án", text: $activeProject)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Tên hoặc mã dự án đang chọn")
+                if !projectNames.isEmpty {
+                    Menu {
+                        ForEach(projectNames, id: \.self) { name in Button(name) { activeProject = name } }
+                    } label: {
+                        Image(systemName: "chevron.down").padding(7)
                     }
+                    .accessibilityLabel("Chọn dự án đã lưu")
                 }
-                Section("Quét liên tục cả tem") {
-                    Button("Mở camera quét cả tem") { startBatch() }
-                        .disabled(camera || scanningProject != nil || !canWrite)
-                    if !batchNotice.isEmpty { Text(batchNotice).font(.footnote) }
+            }
+            .disabled(scanningProject != nil || batchProject != nil)
+        } header: { Text("Dự án") }
+    }
+
+    private var dashboard: some View {
+        List {
+            projectPicker
+            Section("Thống kê từ iPhone này") {
+                metric("Tổng thiết bị", selectedDevices.count, "shippingbox.fill", clgBlue)
+                metric("Đã gửi lên Sheet", projectCount(.synced), "checkmark.circle.fill", .green)
+                metric("Chờ gửi", projectCount(.pending), "clock.fill", .orange)
+                metric("Trùng trên Sheet", projectCount(.conflict), "exclamationmark.triangle.fill", .red)
+                metric("Chỉ lưu máy", projectCount(.offline), "iphone", .secondary)
+            }
+            Section {
+                Button { tab = .devices; startBatch() } label: {
+                    Label("Quét cả tem", systemImage: "barcode.viewfinder")
                 }
-                Section("Quét từng mã (dự phòng)") {
+                .disabled(scanningProject != nil || batchProject != nil || !canWrite)
+                Button { tab = .reports } label: { Label("Mở báo cáo dự án", systemImage: "doc.text") }
+            }
+        }
+    }
+
+    private var deviceScreen: some View {
+        List {
+            projectPicker
+            Section {
+                HStack {
+                    Menu {
+                        Button("Tất cả trạng thái") { stateFilter = nil }
+                        ForEach(InventoryState.allCases) { value in
+                            Button(value.label) { stateFilter = value }
+                        }
+                    } label: {
+                        Label(stateFilter?.label ?? "Tất cả trạng thái", systemImage: "line.3.horizontal.decrease")
+                    }
+                    Spacer()
+                    Button {
+                        newestFirst.toggle()
+                    } label: {
+                        Image(systemName: newestFirst ? "arrow.down.circle" : "arrow.up.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(newestFirst ? "Mới nhất trước; đổi thứ tự" : "Cũ nhất trước; đổi thứ tự")
+                }
+                TextField("Tìm MAC hoặc S/N", text: $deviceQuery)
+                    .textInputAutocapitalization(.characters).autocorrectionDisabled()
+            }
+            Section("Quét liên tục") {
+                Button { startBatch() } label: {
+                    Label("Mở camera quét cả tem", systemImage: "barcode.viewfinder")
+                }
+                .disabled(camera || scanningProject != nil || !canWrite)
+                if !batchNotice.isEmpty { Text(batchNotice).font(.footnote) }
+            }
+            manualSection
+            Section("Thiết bị • " + String(filteredDevices.count)) {
+                if filteredDevices.isEmpty {
+                    Text(chosenProject.isEmpty ? "Chọn hoặc nhập tên dự án." : "Không có thiết bị khớp.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(filteredDevices) { device in deviceRow(device) }
+            }
+        }
+    }
+
+    private var manualSection: some View {
+        Section("Quét từng mã (dự phòng)") {
                     if camera && scenePhase == .active {
                         GeometryReader { proxy in
                             ScannerCamera(onCodes: scan, onError: { notice = $0; camera = false })
@@ -142,64 +281,118 @@ struct InventoryView: View {
                         Text(notice).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+    }
 
-                Section("Google Sheets") {
-                    Button("Kết nối Google Sheet") { sheetSettings = true }
-                    if !sheetEndpoint.isEmpty {
-                        let waiting = records.filter { $0.project != nil && $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint }.count
-                        let conflicts = records.filter { $0.conflictEndpoint == sheetEndpoint }.count
-                        Text("Chờ gửi: " + String(waiting) + " · Trùng trên Sheet: " + String(conflicts)).font(.footnote)
-                        Button(syncRunning ? "Đang đồng bộ…" : "Đồng bộ thiết bị chưa gửi") { Task { await sync() } }
-                            .disabled(syncRunning)
-                    }
-                    if !syncNotice.isEmpty { Text(syncNotice).font(.footnote) }
-                }
-                Section {
-                    if records.isEmpty { Text("Chưa có thiết bị").foregroundStyle(.secondary) }
-                    ForEach(records) { device in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(device.mac).font(.system(.body, design: .monospaced))
-                            Text(device.projectName).font(.subheadline)
-                            Text("S/N: \(device.serial)").font(.subheadline)
-                            if device.protectedPWD != nil {
-                                Button("Xem PWD") { Task { await reveal(device) } }.buttonStyle(.borderless)
-                            }
-                            Text(device.scannedAt.formatted(date: .abbreviated, time: .shortened))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let exportURL {
-                        ShareLink(item: exportURL) { Label("Chia sẻ file CSV", systemImage: "square.and.arrow.up") }
-                    } else if !records.isEmpty {
-                        Button("Tạo file CSV", action: prepareExport)
-                    }
-                } header: {
-                    Text("Đã lưu trên iPhone • \(records.count)")
-                } footer: {
-                    Text("CSV không có PWD. Nếu đã kết nối, PWD được ghi dạng đọc được trong Google Sheet của anh.")
+    private var filteredDevices: [DeviceRecord] {
+        let key = deviceQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawMAC = key.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "")
+        return selectedDevices.filter { row in
+            let state = row.state(for: sheetEndpoint)
+            let fitsFilter = stateFilter == nil || stateFilter == state
+            let mac = row.mac.replacingOccurrences(of: ":", with: "")
+            return fitsFilter && (key.isEmpty || row.mac.localizedCaseInsensitiveContains(key) ||
+                (!rawMAC.isEmpty && mac.localizedCaseInsensitiveContains(rawMAC)) || row.serial.localizedCaseInsensitiveContains(key))
+        }.sorted {
+            if $0.scannedAt == $1.scannedAt { return $0.mac < $1.mac }
+            return newestFirst ? $0.scannedAt > $1.scannedAt : $0.scannedAt < $1.scannedAt
+        }
+    }
+
+    private func deviceRow(_ device: DeviceRecord) -> some View {
+        let state = device.state(for: sheetEndpoint)
+        let color = stateColor(state)
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "shippingbox")
+                .foregroundStyle(clgBlue)
+                .frame(width: 35, height: 35)
+                .background(clgBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(device.mac).font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                Text("S/N: " + device.serial).font(.caption).foregroundStyle(.secondary)
+                Text(device.scannedAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption2).foregroundStyle(.secondary)
+                if device.protectedPWD != nil {
+                    Button("Xem PWD") { Task { await reveal(device) } }.buttonStyle(.borderless).font(.caption)
                 }
             }
-            .navigationTitle("CLG QR Kho")
-            .onAppear(perform: load)
-            .task { await retryQueueWhileActive() }
-            .fullScreenCover(isPresented: $batchPresented, onDismiss: finishBatchDismiss) {
-                batchScreen
+            Spacer(minLength: 6)
+            Label(state.label, systemImage: "circle.fill")
+                .labelStyle(.titleAndIcon)
+                .font(.caption2)
+                .foregroundStyle(color)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var reportsScreen: some View {
+        List {
+            projectPicker
+            Section("Tóm tắt dự án") {
+                metric("Tổng thiết bị", selectedDevices.count, "shippingbox.fill", clgBlue)
+                metric("Đã gửi lên Sheet", projectCount(.synced), "checkmark.circle.fill", .green)
+                metric("Chờ gửi", projectCount(.pending), "clock.fill", .orange)
+                metric("Trùng trên Sheet", projectCount(.conflict), "exclamationmark.triangle.fill", .red)
+                metric("Chỉ lưu máy", projectCount(.offline), "iphone", .secondary)
             }
-            .sheet(isPresented: $sheetSettings) {
-                ConnectionSettings(endpoint: $sheetEndpoint) { Task { await sync() } }
-            }
-            .alert("PWD thiết bị", isPresented: $revealAlert) {
-                Button("Đóng") { visiblePWD = nil }
-            } message: {
-                Text(visiblePWD ?? "")
-            }
-            .onChange(of: scenePhase) { phase in
-                if phase == .background {
-                    visiblePWD = nil; revealAlert = false; frameGate = StableFrame(); torchEnabled = false
+            Section {
+                Button { makeReport(asPDF: true) } label: { Label("Tạo báo cáo PDF", systemImage: "doc.richtext") }
+                    .disabled(selectedDevices.isEmpty)
+                if let reportPDF {
+                    ShareLink(item: reportPDF) { Label("Chia sẻ PDF", systemImage: "square.and.arrow.up") }
                 }
-                setScanAwake(phase == .active && batchPresented)
-                if phase == .active && !sheetEndpoint.isEmpty && !records.isEmpty { Task { await sync() } }
+                Button { makeReport(asPDF: false) } label: { Label("Tạo file CSV chi tiết", systemImage: "tablecells") }
+                    .disabled(selectedDevices.isEmpty)
+                if let reportCSV {
+                    ShareLink(item: reportCSV) { Label("Chia sẻ CSV", systemImage: "square.and.arrow.up") }
+                }
+                if !reportNotice.isEmpty { Text(reportNotice).font(.footnote) }
+            } header: {
+                Text("Xuất báo cáo")
+            } footer: {
+                Text("Xuất toàn bộ thiết bị đã có trên iPhone này trong dự án đang chọn, không phụ thuộc bộ lọc ở tab Thiết bị. Không gồm PWD.")
             }
+        }
+    }
+
+    private var settingsScreen: some View {
+        List {
+            Section {
+                Button("Kết nối Google Sheet") { sheetSettings = true }
+                if !sheetEndpoint.isEmpty {
+                    let remaining = records.filter { $0.state(for: sheetEndpoint) == .pending }.count
+                    let conflicts = records.filter { $0.state(for: sheetEndpoint) == .conflict }.count
+                    Text("Chờ gửi: " + String(remaining) + " · Trùng trên Sheet: " + String(conflicts)).font(.footnote)
+                    Button(syncRunning ? "Đang đồng bộ…" : "Đồng bộ thiết bị chưa gửi") { Task { await sync() } }
+                        .disabled(syncRunning)
+                } else { Text("Chưa kết nối Google Sheet").foregroundStyle(.secondary) }
+                if !syncNotice.isEmpty { Text(syncNotice).font(.footnote) }
+            } header: {
+                Text("Google Sheets")
+            } footer: {
+                Text("PWD trên Sheet đọc được bởi những người anh cấp quyền xem. Giữ Google Sheet ở chế độ riêng tư.")
+            }
+        }
+    }
+
+    private func projectCount(_ state: InventoryState) -> Int {
+        let endpoint = sheetEndpoint
+        return selectedDevices.lazy.filter { $0.state(for: endpoint) == state }.count
+    }
+
+    private func metric(_ label: String, _ value: Int, _ icon: String, _ color: Color) -> some View {
+        LabeledContent {
+            Text(String(value)).monospacedDigit()
+        } label: {
+            Label(label, systemImage: icon).foregroundStyle(color)
+        }
+    }
+
+    private func stateColor(_ state: InventoryState) -> Color {
+        switch state {
+        case .synced: return .green
+        case .pending: return .orange
+        case .conflict: return .red
+        case .offline: return .secondary
         }
     }
 
@@ -449,7 +642,6 @@ struct InventoryView: View {
             let box = try Secrets.protect(row.pwd)
             try store([DeviceRecord(mac: row.mac, serial: row.serial, scannedAt: Date(), project: project, protectedPWD: box)] + records)
             batchSaved += 1
-            exportURL = nil
             batchNotice = "Đã lưu " + row.mac + ". Đưa tem tiếp theo vào khung."
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             if !sheetEndpoint.isEmpty && !syncRunning { Task { await sync() } }
@@ -526,6 +718,7 @@ struct InventoryView: View {
         try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(next).write(to: database, options: [.atomic, .completeFileProtection])
         records = next
+        clearReportExports()
     }
 
     private func save() {
@@ -536,7 +729,6 @@ struct InventoryView: View {
         do {
             let encrypted = pwd.isEmpty ? nil : try Secrets.protect(pwd)
             try store([DeviceRecord(mac: mac, serial: value, scannedAt: Date(), project: project, protectedPWD: encrypted)] + records)
-            exportURL = nil
             reset()
             notice = "Đã lưu trên iPhone."
             if !sheetEndpoint.isEmpty { Task { await sync() } }
@@ -599,13 +791,28 @@ struct InventoryView: View {
         syncNotice = conflicts == 0 ? notice : notice + " Có " + String(conflicts) + " MAC trùng trên Sheet, không ghi đè."
     }
 
-    private func prepareExport() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("CLG-Grandstream-\(UUID().uuidString.prefix(8)).csv")
-        do {
-            try Data(InventoryFile.csv(records).utf8).write(to: url, options: [.atomic, .completeFileProtection])
-            exportURL = url
-        } catch { notice = "Chưa tạo được file CSV." }
+    private func clearReportExports() {
+        reportPDF = nil
+        reportCSV = nil
+        reportNotice = ""
     }
+
+    private func makeReport(asPDF: Bool) {
+        let report = ProjectReport(project: chosenProject, records: records, endpoint: sheetEndpoint)
+        guard !report.rows.isEmpty else { return }
+        // The protected password field is not part of the report model.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let filename = asPDF ? "Bao-cao-thiet-bi-CLG.pdf" : "Danh-sach-thiet-bi-CLG.csv"
+        let url = directory.appendingPathComponent(filename)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let bytes = asPDF ? ReportPDF.make(report) : Data(("\u{FEFF}" + report.csv).utf8)
+            try bytes.write(to: url, options: [.atomic, .completeFileProtection])
+            if asPDF { reportPDF = url } else { reportCSV = url }
+            reportNotice = "Đã tạo " + (asPDF ? "PDF" : "CSV") + " • " + String(report.rows.count) + " thiết bị."
+        } catch { reportNotice = "Chưa tạo được báo cáo. Vui lòng thử lại." }
+    }
+
 }
 
 struct ConnectionSettings: View {

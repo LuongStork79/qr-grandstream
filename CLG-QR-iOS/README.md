@@ -14,3 +14,6 @@ Kiểm tra với tem giả: cấp quyền camera, lần lượt đưa từng mã
 
 ## Màn hình quét lô
 Luồng thao tác tham chiếu [GWN của Grandstream](https://documentation.grandstream.com/knowledge-base/gwn-management-platforms-user-guide/#add-a-device-to-gdms-networking): camera toàn màn hình, đưa tem vào khung, nút đèn và lối quét từng mã. CLG QR Kho giữ dự án, S/N và đồng bộ vào Sheet đã kết nối; không thêm thiết bị vào dịch vụ GWN. Trong phiên quét, màn hình không tự khóa khi app đang hiện. Tắt chế độ quét hoặc rời app để trở lại cách khóa màn hình trước đó. Giữ chữ trên tem cùng chiều để vị trí S/N và PWD không bị đảo.
+
+## Giao diện và báo cáo dự án
+Bốn tab Tổng quan, Thiết bị, Báo cáo, Cài đặt. Chọn hoặc nhập dự án, tìm theo MAC/S/N, lọc trạng thái và đổi thứ tự. Mục Báo cáo xuất PDF nhiều trang hoặc CSV chi tiết từ những bản ghi có trên iPhone này trong dự án đang chọn. Giờ quét hiển thị UTC+7 trong PDF, còn CSV ghi UTC. Trạng thái gửi được đối chiếu với Sheet đang cấu hình; báo cáo không bao gồm PWD, không lấy dữ liệu của các máy khác trực tiếp từ Sheet. Khi nhận báo cáo, dùng Microsoft Excel Import CSV/Text và chọn cột S/N là Text nếu cần giữ số 0 đầu.

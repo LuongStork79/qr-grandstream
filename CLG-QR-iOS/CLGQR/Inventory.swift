@@ -168,3 +168,66 @@ struct StableFrame {
         return values
     }
 }
+
+enum InventoryState: String, CaseIterable, Identifiable {
+    case synced, pending, conflict, offline
+    var id: Self { self }
+    var label: String {
+        switch self {
+        case .synced: return "Đã gửi"
+        case .pending: return "Chờ gửi"
+        case .conflict: return "Trùng trên Sheet"
+        case .offline: return "Chỉ lưu máy"
+        }
+    }
+}
+
+extension DeviceRecord {
+    func state(for endpoint: String) -> InventoryState {
+        guard !endpoint.isEmpty, project != nil else { return .offline }
+        if conflictEndpoint == endpoint { return .conflict }
+        if syncedEndpoint == endpoint { return .synced }
+        return .pending
+    }
+}
+
+struct ProjectReport {
+    struct Row {
+        let mac: String
+        let serial: String
+        let scannedAt: Date
+        let state: InventoryState
+    }
+    let project: String
+    let createdAt: Date
+    let rows: [Row]
+
+    init(project: String, records: [DeviceRecord], endpoint: String, createdAt: Date = Date()) {
+        self.project = project
+        self.createdAt = createdAt
+        let key = project.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+        rows = records.filter { $0.projectName.precomposedStringWithCanonicalMapping.lowercased() == key }
+            .sorted {
+                if $0.scannedAt != $1.scannedAt { return $0.scannedAt > $1.scannedAt }
+                return $0.mac < $1.mac
+            }
+            .map { Row(mac: $0.mac, serial: $0.serial, scannedAt: $0.scannedAt, state: $0.state(for: endpoint)) }
+    }
+
+    func count(_ state: InventoryState) -> Int { rows.lazy.filter { $0.state == state }.count }
+
+    var csv: String {
+        let clock = ISO8601DateFormatter()
+        let header = "STT,DuAn,MAC,Serial,GioQuetUTC,TrangThai"
+        let lines = rows.enumerated().map { i, row in
+            ([String(i + 1), project, row.mac, row.serial, clock.string(from: row.scannedAt), row.state.label])
+                .map(Self.safeCSV).joined(separator: ",")
+        }
+        return ([header] + lines).joined(separator: "\r\n") + "\r\n"
+    }
+
+    private static func safeCSV(_ raw: String) -> String {
+        let risky = raw.first.map { "=+-@\t\r\n".contains($0) } ?? false
+        return "\"" + (risky ? "'" : "") + raw.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+}

@@ -57,3 +57,24 @@ assert(rescan.report(label) == nil)
 assert(rescan.report([label[0],label[0],label[1]]) == nil)
 assert(LabelFrame.readingOrder([LabelObservation(value: label[0], x: 0.5, y: 0.5)]) == [label[0]])
 print("Rescan warning rearm and partial-frame tests passed")
+
+let reportEndpoint = "https://script.google.com/macros/s/fixture/exec"
+let reportA = DeviceRecord(mac:"00:11:22:33:44:55",serial:"0000A",scannedAt:Date(timeIntervalSince1970:0),project:"Kho CLG",
+                           protectedPWD:Data("NEVER_EXPORT_THIS".utf8),syncedEndpoint:reportEndpoint)
+let reportB = DeviceRecord(mac:"00:11:22:33:44:56",serial:"0000B",scannedAt:Date(timeIntervalSince1970:1),project:"kho clg",
+                           conflictEndpoint:reportEndpoint)
+let reportC = DeviceRecord(mac:"00:11:22:33:44:57",serial:"0000C",scannedAt:Date(timeIntervalSince1970:2),project:"Dự án khác")
+let report = ProjectReport(project:"Kho CLG",records:[reportA,reportB,reportC],endpoint:reportEndpoint)
+assert(report.rows.count == 2 && report.rows[0].mac == reportB.mac)
+assert(report.count(.synced) == 1 && report.count(.conflict) == 1 && report.count(.pending) == 0)
+assert(!report.csv.contains(reportC.mac) && !report.csv.contains("NEVER_EXPORT_THIS") && !report.csv.contains("PWD"))
+assert(report.csv.contains("\"0000A\"") && report.csv.contains("1970-01-01T00:00:00Z"))
+assert(ProjectReport(project:"Kho CLG",records:[reportA],endpoint:"").count(.offline) == 1)
+assert(ProjectReport(project:"Dự án khác",records:[reportC],endpoint:reportEndpoint).count(.pending) == 1)
+let thousand = (1...1000).map { i in
+  DeviceRecord(mac:"A:" + String(i),serial:"TEST"+String(i),scannedAt:Date(timeIntervalSince1970:Double(i)),project:"Kho CLG")
+}
+let big = ProjectReport(project:"Kho CLG",records:thousand,endpoint:reportEndpoint)
+assert(big.rows.count == 1000 && big.count(.pending) == 1000)
+assert(big.csv.components(separatedBy:"\r\n").count == 1002)
+print("Project scoping, sync states, password omission and 1,000-row report data passed")
