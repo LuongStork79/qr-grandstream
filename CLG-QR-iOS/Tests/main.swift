@@ -40,3 +40,20 @@ let nextLabel = ["00:11:22:33:44:56", "0000234567", "00abc"]
 assert(gate.report(nextLabel) == nil)
 assert(gate.report(nextLabel) == nextLabel)
 print("Continuous label parsing and repeat suppression passed")
+ 
+var rescan = StableFrame()
+assert(rescan.report(label) == nil)
+assert(rescan.report(label) == label)
+for _ in 0..<6 { assert(rescan.report([label[0]]) == nil) }
+assert(rescan.report(label) == nil)
+assert(rescan.report(label) == nil) // Never re-alert while part of the same label stays visible.
+assert(rescan.report([]) == nil)
+assert(rescan.report(label) == nil)
+assert(rescan.report(label) == nil) // One missed frame is not a new pass.
+for _ in 0..<3 { assert(rescan.report([]) == nil) }
+assert(rescan.report(label) == nil)
+assert(rescan.report(label) == label) // Same label, deliberately removed and presented again.
+assert(rescan.report(label) == nil)
+assert(rescan.report([label[0],label[0],label[1]]) == nil)
+assert(LabelFrame.readingOrder([LabelObservation(value: label[0], x: 0.5, y: 0.5)]) == [label[0]])
+print("Rescan warning rearm and partial-frame tests passed")

@@ -32,6 +32,7 @@ struct InventoryView: View {
     @State private var frameGate = StableFrame()
     @State private var batchSaved = 0
     @State private var batchDuplicates = 0
+    @State private var duplicateMAC: String?
     @State private var batchNotice = ""
     @State private var notice = ""
     @State private var canWrite = true
@@ -73,6 +74,19 @@ struct InventoryView: View {
                                 }
                             }
                             .frame(height: 305)
+                            .overlay(alignment: .top) {
+                                if let duplicateMAC {
+                                    Label("MAC trùng: " + duplicateMAC, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(.red, in: Capsule())
+                                        .padding(.top, 8)
+                                        .accessibilityHint("Thiết bị đã có trong dự án này. Không lưu thêm.")
+                                        .allowsHitTesting(false)
+                                }
+                            }
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
                         if !batchReview.isEmpty, let macIndex = LabelFrame.macSlot(batchReview) {
@@ -250,6 +264,7 @@ struct InventoryView: View {
         frameGate = StableFrame()
         batchSaved = 0
         batchDuplicates = 0
+        duplicateMAC = nil
         batchNotice = batchLayout == nil ?
             "Đưa cả 3 mã của một tem vào khung. Chỉ cần xác nhận mẫu đầu tiên." :
             "Đưa lần lượt từng tem vào khung theo cùng chiều. App tự lưu và tự gửi."
@@ -260,6 +275,7 @@ struct InventoryView: View {
         batchReview = []
         proposedSerialSlot = nil
         frameGate = StableFrame()
+        duplicateMAC = nil
         batchNotice = "Đã lưu " + String(batchSaved) + " thiết bị trong phiên. Có thể mở lại camera bất kỳ lúc nào."
     }
 
@@ -269,6 +285,11 @@ struct InventoryView: View {
             batchNotice = "Chưa xác định được MAC. Chỉ để một tem có 3 mã trong khung."
             return
         }
+        if let mac = LabelCode.mac(current[macIndex]), records.contains(where: { $0.id == project.lowercased() + "|" + mac }) {
+            reportBatchDuplicate(mac)
+            return
+        }
+        duplicateMAC = nil
         if let layout = batchLayout, let row = LabelFrame.parse(current, using: layout) {
             persistBatch(row, project: project)
             return
@@ -292,12 +313,18 @@ struct InventoryView: View {
         persistBatch(row, project: project)
     }
 
+    private func reportBatchDuplicate(_ mac: String) {
+        batchDuplicates += 1
+        duplicateMAC = mac
+        batchNotice = "Thiết bị đã có trong dự án này. Không lưu thêm."
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        UIAccessibility.post(notification: .announcement, argument: "MAC trùng. Không lưu thêm.")
+    }
+
     private func persistBatch(_ row: LabelFrame.Triplet, project: String) {
         guard canWrite else { stopBatch(); return }
         if records.contains(where: { $0.id == project.lowercased() + "|" + row.mac }) {
-            batchDuplicates += 1
-            batchNotice = "Bỏ qua MAC trùng: " + row.mac
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            reportBatchDuplicate(row.mac)
             return
         }
         do {
@@ -422,6 +449,7 @@ struct InventoryView: View {
         defer { syncRunning = false }
         let iso = ISO8601DateFormatter()
         var total = 0
+        var alreadyOnSheet = 0
         while let record = records.last(where: {
             $0.project != nil && $0.syncedEndpoint != endpoint.absoluteString && $0.conflictEndpoint != endpoint.absoluteString
         }) {
@@ -430,12 +458,12 @@ struct InventoryView: View {
                 let plain = try record.protectedPWD.map { try Secrets.reveal($0) }
                 let row = SheetSync.Row(project: record.projectName, mac: record.mac, serial: record.serial,
                                         scannedAt: iso.string(from: record.scannedAt), pwd: plain)
-                _ = try await SheetSync.send(row, to: endpoint, token: token)
+                let wasAlreadyOnSheet = try await SheetSync.send(row, to: endpoint, token: token)
                 guard let index = records.firstIndex(where: { $0.id == record.id }) else { break }
                 var next = records
                 next[index].syncedEndpoint = endpoint.absoluteString
                 try store(next)
-                total += 1
+                if wasAlreadyOnSheet { alreadyOnSheet += 1 } else { total += 1 }
             } catch ScanFailure.duplicate {
                 guard let index = records.firstIndex(where: { $0.id == record.id }) else { break }
                 var next = records
@@ -449,7 +477,8 @@ struct InventoryView: View {
         }
         let conflicts = records.filter { $0.conflictEndpoint == endpoint.absoluteString }.count
         let summary = total == 0 ? "Không còn thiết bị mới chờ gửi." : "Đã đồng bộ " + String(total) + " thiết bị."
-        syncNotice = conflicts == 0 ? summary : summary + " Có " + String(conflicts) + " MAC trùng trên Sheet, không ghi đè."
+        let notice = alreadyOnSheet == 0 ? summary : summary + " " + String(alreadyOnSheet) + " dòng giống hệt đã có trên Sheet, không ghi lại."
+        syncNotice = conflicts == 0 ? notice : notice + " Có " + String(conflicts) + " MAC trùng trên Sheet, không ghi đè."
     }
 
     private func prepareExport() {

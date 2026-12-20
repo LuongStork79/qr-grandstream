@@ -69,7 +69,8 @@ struct LabelObservation {
 
 enum LabelFrame {
     static func readingOrder(_ input: [LabelObservation]) -> [String] {
-        guard input.count == 3, Set(input.map(\.value)).count == 3 else { return [] }
+        // Forward partial frames too so the rescan gate can tell whether the label has moved away.
+        guard input.count == 3, Set(input.map(\.value)).count == 3 else { return input.map(\.value) }
         let byHeight = input.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
         var rows: [[LabelObservation]] = []
         for item in byHeight {
@@ -137,15 +138,33 @@ struct StableFrame {
     private var previous: [String] = []
     private var seenCount = 0
     private var lastHandled: [String] = []
+    private var absenceCount = 0
+
     mutating func report(_ values: [String]) -> [String]? {
-        guard values.count == 3 else {
+        // A single missed frame is common in autofocus; wait for several frames
+        // without any code from the last label before treating it as a new pass.
+        if !lastHandled.isEmpty {
+            if Set(values).isDisjoint(with: lastHandled) {
+                absenceCount += 1
+                if absenceCount >= 3 { lastHandled = []; absenceCount = 0 }
+            } else {
+                absenceCount = 0
+            }
+        }
+        guard values.count == 3, Set(values).count == 3 else {
             previous = []
             seenCount = 0
             return nil
         }
-        if values == previous { seenCount += 1 } else { previous = values; seenCount = 1 }
+        if values == previous {
+            seenCount = min(seenCount + 1, 2)
+        } else {
+            previous = values
+            seenCount = 1
+        }
         guard seenCount >= 2, values != lastHandled else { return nil }
         lastHandled = values
+        absenceCount = 0
         return values
     }
 }
