@@ -20,3 +20,23 @@ assert(fixture.projectName == "Chưa phân dự án")
 let old = Data(#"{"mac":"AA:BB:CC:01:02:03","serial":"CLG-2026-01","scannedAt":0}"#.utf8)
 assert((try! JSONDecoder().decode(DeviceRecord.self, from: old)).protectedPWD == nil)
 print("Inventory tests passed")
+let label = ["00:11:22:33:44:55", "0012345678", "PWD: a-Z0012"]
+let layout = LabelLayout(macIndex: 0, serialIndex: 1)
+assert(LabelFrame.parse(label, using: layout)?.pwd == "a-Z0012")
+assert(LabelFrame.parse(label, using: LabelLayout(macIndex: 0, serialIndex: 2)) == nil)
+assert(LabelFrame.parse(["0012345678", label[0], label[2]], using: layout) == nil)
+assert(LabelFrame.macSlot([label[0], "00112233AABB", label[1]]) == nil)
+assert(LabelFrame.readingOrder([
+    LabelObservation(value: "C", x: 0.4, y: 0.64),
+    LabelObservation(value: "B", x: 0.8, y: 0.18),
+    LabelObservation(value: "A", x: 0.2, y: 0.20)
+]) == ["A", "B", "C"])
+var gate = StableFrame()
+assert(gate.report(label) == nil)
+assert(gate.report(label) == label)
+assert(gate.report(label) == nil)
+assert(gate.report([]) == nil)
+let nextLabel = ["00:11:22:33:44:56", "0000234567", "00abc"]
+assert(gate.report(nextLabel) == nil)
+assert(gate.report(nextLabel) == nextLabel)
+print("Continuous label parsing and repeat suppression passed")

@@ -9,6 +9,7 @@ struct DeviceRecord: Identifiable, Codable {
     var project: String? = nil
     var protectedPWD: Data? = nil
     var syncedEndpoint: String? = nil
+    var conflictEndpoint: String? = nil
 }
 
 enum ProjectName {
@@ -57,5 +58,94 @@ enum InventoryFile {
     private static func cell(_ value: String) -> String {
         let prefix = value.first.map { "=+-@\t\r\n".contains($0) } == true ? "'" : ""
         return "\"" + prefix + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+}
+
+struct LabelObservation {
+    let value: String
+    let x: Double
+    let y: Double
+}
+
+enum LabelFrame {
+    static func readingOrder(_ input: [LabelObservation]) -> [String] {
+        guard input.count == 3, Set(input.map(\.value)).count == 3 else { return [] }
+        let byHeight = input.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
+        var rows: [[LabelObservation]] = []
+        for item in byHeight {
+            if let first = rows.last?.first, item.y - first.y < 0.07 {
+                rows[rows.count - 1].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        return rows.flatMap { $0.sorted { $0.x < $1.x }.map(\.value) }
+    }
+
+    static func macSlot(_ codes: [String]) -> Int? {
+        guard codes.count == 3, Set(codes).count == 3 else { return nil }
+        let hits = codes.indices.filter { LabelCode.mac(codes[$0]) != nil }
+        let labeled = hits.filter { hasPrefix(codes[$0], "MAC(?:\\s+ADDRESS)?") }
+        if labeled.count == 1 { return labeled[0] }
+        return hits.count == 1 ? hits[0] : nil
+    }
+
+    static func suggestedSerial(_ codes: [String], macSlot: Int) -> Int? {
+        let rest = codes.indices.filter { $0 != macSlot }
+        if let explicit = rest.first(where: { hasPrefix(codes[$0], "S/N|SN|SERIAL(?:\\s+NUMBER)?") }) {
+            return explicit
+        }
+        if let pwd = rest.first(where: { hasPrefix(codes[$0], "PWD|PASSWORD") }) {
+            return rest.first { $0 != pwd }
+        }
+        return rest.first { LabelCode.serial("SN:" + codes[$0]) != nil }
+    }
+
+    struct Triplet {
+        let mac, serial, pwd: String
+    }
+    static func parse(_ raw: [String], using layout: LabelLayout) -> Triplet? {
+        guard raw.count == 3, raw.indices.contains(layout.macIndex), raw.indices.contains(layout.serialIndex),
+              layout.macIndex != layout.serialIndex, macSlot(raw) == layout.macIndex,
+              let mac = LabelCode.mac(raw[layout.macIndex]),
+              let pwdIndex = raw.indices.first(where: { $0 != layout.macIndex && $0 != layout.serialIndex }) else { return nil }
+        let snRaw = raw[layout.serialIndex]
+        let pwdRaw = raw[pwdIndex]
+        guard !hasPrefix(snRaw, "PWD|PASSWORD"), !hasPrefix(pwdRaw, "S/N|SN|SERIAL(?:\\s+NUMBER)?") else { return nil }
+        let serialValue = stripPrefix(snRaw, "S/N|SN|SERIAL(?:\\s+NUMBER)?")
+        let pass = stripPrefix(pwdRaw, "PWD|PASSWORD")
+        guard let sn = LabelCode.serial("SN:" + serialValue),
+              !pass.isEmpty, pass.utf8.count <= 128, pass.rangeOfCharacter(from: .controlCharacters) == nil,
+              LabelCode.mac(sn) != mac, LabelCode.mac(pass) != mac, sn != pass.uppercased() else { return nil }
+        return Triplet(mac: mac, serial: sn, pwd: pass)
+    }
+
+    private static func hasPrefix(_ value: String, _ label: String) -> Bool {
+        value.range(of: "^(?i:" + label + ")\\s*[:=]", options: .regularExpression) != nil
+    }
+    private static func stripPrefix(_ value: String, _ label: String) -> String {
+        value.replacingOccurrences(of: "^(?i:" + label + ")\\s*[:=]\\s*", with: "", options: .regularExpression)
+    }
+}
+
+struct LabelLayout: Codable {
+    let macIndex: Int
+    let serialIndex: Int
+}
+
+struct StableFrame {
+    private var previous: [String] = []
+    private var seenCount = 0
+    private var lastHandled: [String] = []
+    mutating func report(_ values: [String]) -> [String]? {
+        guard values.count == 3 else {
+            previous = []
+            seenCount = 0
+            return nil
+        }
+        if values == previous { seenCount += 1 } else { previous = values; seenCount = 1 }
+        guard seenCount >= 2, values != lastHandled else { return nil }
+        lastHandled = values
+        return values
     }
 }

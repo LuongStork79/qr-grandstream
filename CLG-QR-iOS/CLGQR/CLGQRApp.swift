@@ -24,6 +24,15 @@ struct InventoryView: View {
     @State private var revealAlert = false
     @State private var mode: Mode = .mac
     @State private var camera = false
+    @AppStorage("clg.batchLayouts") private var layoutsData = Data()
+    @State private var batchProject: String?
+    @State private var batchLayout: LabelLayout?
+    @State private var batchReview: [String] = []
+    @State private var proposedSerialSlot: Int?
+    @State private var frameGate = StableFrame()
+    @State private var batchSaved = 0
+    @State private var batchDuplicates = 0
+    @State private var batchNotice = ""
     @State private var notice = ""
     @State private var canWrite = true
     @State private var readyAfter = Date.distantPast
@@ -40,9 +49,9 @@ struct InventoryView: View {
             List {
                 Section("Dự án") {
                     TextField("Tên hoặc mã dự án", text: $activeProject)
-                        .disabled(scanningProject != nil)
+                        .disabled(scanningProject != nil || batchProject != nil)
                     let names = Array(Set(records.compactMap(\.project))).sorted()
-                    if scanningProject == nil && !names.isEmpty {
+                    if scanningProject == nil && batchProject == nil && !names.isEmpty {
                         Menu("Chọn dự án đã lưu") {
                             ForEach(names, id: \.self) { name in
                                 Button(name) { activeProject = name }
@@ -50,7 +59,54 @@ struct InventoryView: View {
                         }
                     }
                 }
-                Section("Quét thiết bị") {
+                Section("Quét liên tục cả tem") {
+                    if let project = batchProject {
+                        if scenePhase == .active && batchReview.isEmpty {
+                            GeometryReader { proxy in
+                                ScannerCamera(wholeLabel: true, onCodes: receiveFrame, onError: {
+                                    let error = $0; stopBatch(); batchNotice = error
+                                })
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 14).stroke(.yellow, lineWidth: 2)
+                                        .frame(width: proxy.size.width * 0.86, height: proxy.size.height * 0.86)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .frame(height: 305)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        if !batchReview.isEmpty, let macIndex = LabelFrame.macSlot(batchReview) {
+                            Text("Mẫu tem dự án " + project).font(.headline)
+                            if let value = LabelCode.mac(batchReview[macIndex]) { LabeledContent("MAC", value: value) }
+                            if let slot = proposedSerialSlot, batchReview.indices.contains(slot) {
+                                LabeledContent("S/N dự kiến", value: batchReview[slot])
+                                Text("Đối chiếu S/N với chữ trên tem. Nếu sai, đổi vị trí S/N và PWD trước khi bắt đầu.")
+                                    .font(.footnote)
+                                Button("Đổi vị trí S/N và PWD") {
+                                    proposedSerialSlot = batchReview.indices.first { $0 != macIndex && $0 != slot }
+                                }
+                                Button("Xác nhận mẫu và tự lưu") { confirmLayout() }
+                                    .disabled(LabelFrame.parse(batchReview, using: LabelLayout(macIndex: macIndex, serialIndex: slot)) == nil)
+                            }
+                            Button("Bỏ tem này, quét lại") { batchReview = []; proposedSerialSlot = nil }
+                        }
+                        Text("Phiên này: " + String(batchSaved) + " đã lưu · " + String(batchDuplicates) + " trùng")
+                            .font(.subheadline)
+                        if batchReview.isEmpty, batchLayout != nil {
+                            Button("Đổi mẫu cho tem khác") {
+                                batchLayout = nil
+                                frameGate = StableFrame()
+                                batchNotice = "Đưa tem mới vào khung và xác nhận lại vị trí S/N."
+                            }
+                        }
+                        Button("Dừng quét liên tục") { stopBatch() }
+                    } else {
+                        Button("Mở camera quét cả tem") { startBatch() }
+                            .disabled(camera || scanningProject != nil || !canWrite)
+                    }
+                    if !batchNotice.isEmpty { Text(batchNotice).font(.footnote) }
+                }
+                Section("Quét từng mã (dự phòng)") {
                     if camera && scenePhase == .active {
                         GeometryReader { proxy in
                             ScannerCamera(onCodes: scan, onError: { notice = $0; camera = false })
@@ -69,7 +125,7 @@ struct InventoryView: View {
                     if let mac { LabeledContent("MAC", value: mac) }
                     switch mode {
                     case .mac:
-                        if !camera {
+                        if !camera && batchProject == nil {
                             Button("Mở camera quét MAC") {
                                 guard let project = ProjectName.parse(activeProject) else {
                                     notice = "Nhập tên dự án trước khi quét."
@@ -125,6 +181,9 @@ struct InventoryView: View {
                 Section("Google Sheets") {
                     Button("Kết nối Google Sheet") { sheetSettings = true }
                     if !sheetEndpoint.isEmpty {
+                        let waiting = records.filter { $0.project != nil && $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint }.count
+                        let conflicts = records.filter { $0.conflictEndpoint == sheetEndpoint }.count
+                        Text("Chờ gửi: " + String(waiting) + " · Trùng trên Sheet: " + String(conflicts)).font(.footnote)
                         Button(syncRunning ? "Đang đồng bộ…" : "Đồng bộ thiết bị chưa gửi") { Task { await sync() } }
                             .disabled(syncRunning)
                     }
@@ -157,6 +216,15 @@ struct InventoryView: View {
             }
             .navigationTitle("CLG QR Kho")
             .onAppear(perform: load)
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 12_000_000_000)
+                    if Task.isCancelled { return }
+                    if scenePhase == .active && !sheetEndpoint.isEmpty && records.contains(where: {
+                        $0.project != nil && $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint
+                    }) { await sync() }
+                }
+            }
             .sheet(isPresented: $sheetSettings) {
                 ConnectionSettings(endpoint: $sheetEndpoint) { Task { await sync() } }
             }
@@ -166,8 +234,84 @@ struct InventoryView: View {
                 Text(visiblePWD ?? "")
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .background { visiblePWD = nil; revealAlert = false }
+                if phase == .background { visiblePWD = nil; revealAlert = false; frameGate = StableFrame() }
+                if phase == .active && !sheetEndpoint.isEmpty && !records.isEmpty { Task { await sync() } }
             }
+        }
+    }
+
+    private func startBatch() {
+        guard let project = ProjectName.parse(activeProject) else {
+            batchNotice = "Nhập tên dự án trước khi quét."; return
+        }
+        batchProject = project
+        let layouts = (try? JSONDecoder().decode([String: LabelLayout].self, from: layoutsData)) ?? [:]
+        batchLayout = layouts[project.lowercased()]
+        frameGate = StableFrame()
+        batchSaved = 0
+        batchDuplicates = 0
+        batchNotice = batchLayout == nil ?
+            "Đưa cả 3 mã của một tem vào khung. Chỉ cần xác nhận mẫu đầu tiên." :
+            "Đưa lần lượt từng tem vào khung theo cùng chiều. App tự lưu và tự gửi."
+    }
+
+    private func stopBatch() {
+        batchProject = nil
+        batchReview = []
+        proposedSerialSlot = nil
+        frameGate = StableFrame()
+        batchNotice = "Đã lưu " + String(batchSaved) + " thiết bị trong phiên. Có thể mở lại camera bất kỳ lúc nào."
+    }
+
+    private func receiveFrame(_ values: [String]) {
+        guard let project = batchProject, batchReview.isEmpty, let current = frameGate.report(values) else { return }
+        guard let macIndex = LabelFrame.macSlot(current) else {
+            batchNotice = "Chưa xác định được MAC. Chỉ để một tem có 3 mã trong khung."
+            return
+        }
+        if let layout = batchLayout, let row = LabelFrame.parse(current, using: layout) {
+            persistBatch(row, project: project)
+            return
+        }
+        batchReview = current
+        proposedSerialSlot = LabelFrame.suggestedSerial(current, macSlot: macIndex)
+        batchNotice = "Kiểm tra thứ tự mã trước khi lưu. Nếu tem khác mẫu, có thể quét từng mã."
+    }
+
+    private func confirmLayout() {
+        guard let project = batchProject, let macIndex = LabelFrame.macSlot(batchReview),
+              let serialIndex = proposedSerialSlot else { return }
+        let layout = LabelLayout(macIndex: macIndex, serialIndex: serialIndex)
+        guard let row = LabelFrame.parse(batchReview, using: layout) else { return }
+        var layouts = (try? JSONDecoder().decode([String: LabelLayout].self, from: layoutsData)) ?? [:]
+        layouts[project.lowercased()] = layout
+        if let data = try? JSONEncoder().encode(layouts) { layoutsData = data }
+        batchLayout = layout
+        batchReview = []
+        proposedSerialSlot = nil
+        persistBatch(row, project: project)
+    }
+
+    private func persistBatch(_ row: LabelFrame.Triplet, project: String) {
+        guard canWrite else { stopBatch(); return }
+        if records.contains(where: { $0.id == project.lowercased() + "|" + row.mac }) {
+            batchDuplicates += 1
+            batchNotice = "Bỏ qua MAC trùng: " + row.mac
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        do {
+            let box = try Secrets.protect(row.pwd)
+            try store([DeviceRecord(mac: row.mac, serial: row.serial, scannedAt: Date(), project: project, protectedPWD: box)] + records)
+            batchSaved += 1
+            exportURL = nil
+            batchNotice = "Đã lưu " + row.mac + ". Đưa tem tiếp theo vào khung."
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if !sheetEndpoint.isEmpty && !syncRunning { Task { await sync() } }
+        } catch {
+            stopBatch()
+            batchNotice = "Chưa lưu tem. Kiểm tra dung lượng và mã khóa iPhone rồi thử lại."
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 
@@ -278,7 +422,9 @@ struct InventoryView: View {
         defer { syncRunning = false }
         let iso = ISO8601DateFormatter()
         var total = 0
-        while let record = records.last(where: { $0.project != nil && $0.syncedEndpoint != endpoint.absoluteString }) {
+        while let record = records.last(where: {
+            $0.project != nil && $0.syncedEndpoint != endpoint.absoluteString && $0.conflictEndpoint != endpoint.absoluteString
+        }) {
             do {
                 guard SheetConfig.url(sheetEndpoint) == endpoint else { break }
                 let plain = try record.protectedPWD.map { try Secrets.reveal($0) }
@@ -291,14 +437,19 @@ struct InventoryView: View {
                 try store(next)
                 total += 1
             } catch ScanFailure.duplicate {
-                syncNotice = "MAC trùng trên Sheet: " + record.mac + ". Không ghi đè; kiểm tra dữ liệu trước khi đồng bộ tiếp."
-                return
+                guard let index = records.firstIndex(where: { $0.id == record.id }) else { break }
+                var next = records
+                next[index].conflictEndpoint = endpoint.absoluteString
+                do { try store(next) } catch { syncNotice = "Chưa cập nhật được trạng thái đồng bộ."; return }
+                continue
             } catch {
                 syncNotice = "Chưa đồng bộ hết. Dữ liệu vẫn ở iPhone; kiểm tra mạng, link và khóa gửi rồi thử lại."
                 return
             }
         }
-        syncNotice = total == 0 ? "Không còn thiết bị mới trong các dự án." : "Đã đồng bộ " + String(total) + " thiết bị."
+        let conflicts = records.filter { $0.conflictEndpoint == endpoint.absoluteString }.count
+        let summary = total == 0 ? "Không còn thiết bị mới chờ gửi." : "Đã đồng bộ " + String(total) + " thiết bị."
+        syncNotice = conflicts == 0 ? summary : summary + " Có " + String(conflicts) + " MAC trùng trên Sheet, không ghi đè."
     }
 
     private func prepareExport() {

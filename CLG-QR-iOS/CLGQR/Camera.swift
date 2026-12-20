@@ -1,6 +1,7 @@
 import AVFoundation
 import SwiftUI
 import UIKit
+import Vision
 
 final class PreviewSurface: UIView {
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -16,6 +17,7 @@ final class PreviewSurface: UIView {
 }
 
 struct ScannerCamera: UIViewRepresentable {
+    var wholeLabel = false
     let onCodes: ([String]) -> Void
     let onError: (String) -> Void
 
@@ -33,17 +35,21 @@ struct ScannerCamera: UIViewRepresentable {
         context.coordinator.onError = onError
     }
     static func dismantleUIView(_ uiView: PreviewSurface, coordinator: Coordinator) { coordinator.close() }
-    func makeCoordinator() -> Coordinator { Coordinator(onCodes: onCodes, onError: onError) }
+    func makeCoordinator() -> Coordinator { Coordinator(wholeLabel: wholeLabel, onCodes: onCodes, onError: onError) }
 
-    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, AVCaptureVideoDataOutputSampleBufferDelegate {
         let session = AVCaptureSession()
         private let worker = DispatchQueue(label: "vn.clg.qr.camera")
+        private let visionQueue = DispatchQueue(label: "vn.clg.qr.vision", qos: .userInitiated)
+        private let wholeLabel: Bool
+        private var lastVisionSample: TimeInterval = 0
         private weak var view: PreviewSurface?
         private var active = false
         var onCodes: ([String]) -> Void
         var onError: (String) -> Void
 
-        init(onCodes: @escaping ([String]) -> Void, onError: @escaping (String) -> Void) {
+        init(wholeLabel: Bool, onCodes: @escaping ([String]) -> Void, onError: @escaping (String) -> Void) {
+            self.wholeLabel = wholeLabel
             self.onCodes = onCodes
             self.onError = onError
         }
@@ -74,7 +80,7 @@ struct ScannerCamera: UIViewRepresentable {
         private func start() {
             worker.async { [self] in
                 session.beginConfiguration()
-                let output = AVCaptureMetadataOutput()
+                if wholeLabel && session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
                 guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
                       let input = try? AVCaptureDeviceInput(device: device),
                       session.canAddInput(input) else {
@@ -83,16 +89,31 @@ struct ScannerCamera: UIViewRepresentable {
                     return
                 }
                 session.addInput(input)
-                guard session.canAddOutput(output) else {
-                    session.commitConfiguration()
-                    onErrorLater("Camera không hỗ trợ chế độ đọc mã.")
-                    return
+                if wholeLabel {
+                    let output = AVCaptureVideoDataOutput()
+                    output.alwaysDiscardsLateVideoFrames = true
+                    guard session.canAddOutput(output) else {
+                        session.commitConfiguration()
+                        onErrorLater("Không mở được chế độ quét cả tem.")
+                        return
+                    }
+                    session.addOutput(output)
+                    if let connection = output.connection(with: .video), connection.isVideoOrientationSupported {
+                        connection.videoOrientation = .portrait
+                    }
+                    output.setSampleBufferDelegate(self, queue: visionQueue)
+                } else {
+                    let output = AVCaptureMetadataOutput()
+                    guard session.canAddOutput(output) else {
+                        session.commitConfiguration()
+                        onErrorLater("Camera không hỗ trợ chế độ đọc mã.")
+                        return
+                    }
+                    session.addOutput(output)
+                    output.setMetadataObjectsDelegate(self, queue: .main)
+                    let supported: [AVMetadataObject.ObjectType] = [.qr, .code128, .code39, .code93, .dataMatrix, .ean13, .ean8, .itf14]
+                    output.metadataObjectTypes = supported.filter { output.availableMetadataObjectTypes.contains($0) }
                 }
-                session.addOutput(output)
-                output.setMetadataObjectsDelegate(self, queue: .main)
-                let supported: [AVMetadataObject.ObjectType] = [.qr, .code128, .code39, .code93, .dataMatrix, .ean13, .ean8, .itf14]
-                output.metadataObjectTypes = supported
-                    .filter { output.availableMetadataObjectTypes.contains($0) }
                 session.commitConfiguration()
                 session.startRunning()
             }
@@ -103,6 +124,42 @@ struct ScannerCamera: UIViewRepresentable {
             view = nil
             worker.async { [self] in
                 if session.isRunning { session.stopRunning() }
+            }
+        }
+
+        func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastVisionSample >= 0.16, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            lastVisionSample = now
+            let request = VNDetectBarcodesRequest()
+            let desired: [VNBarcodeSymbology] = [.qr, .code128, .code39, .code93, .dataMatrix, .ean13, .ean8, .itf14]
+            if let supported = try? request.supportedSymbologies() {
+                let chosen = desired.filter { supported.contains($0) }
+                if !chosen.isEmpty { request.symbologies = chosen }
+            }
+            let width = CGFloat(CVPixelBufferGetWidth(buffer))
+            let height = CGFloat(CVPixelBufferGetHeight(buffer))
+            guard width > 0, height > 0 else { return }
+            do {
+                // The capture connection rotates the delivered buffers to portrait.
+                try VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
+            } catch { return }
+            let observations = (request.results ?? []).compactMap { item -> (String, CGRect)? in
+                guard let value = item.payloadStringValue, !value.isEmpty, value.utf8.count <= 160 else { return nil }
+                return (value, item.boundingBox)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.active, let view = self.view, !view.bounds.isEmpty else { return }
+                let b = view.bounds
+                let scale = max(b.width / width, b.height / height)
+                let area = b.insetBy(dx: b.width * 0.07, dy: b.height * 0.07)
+                let codes = observations.compactMap { value, rect -> LabelObservation? in
+                    let point = CGPoint(x: b.midX + (rect.midX - 0.5) * width * scale,
+                                        y: b.midY + (0.5 - rect.midY) * height * scale)
+                    guard area.contains(point) else { return nil }
+                    return LabelObservation(value: value, x: Double(point.x / b.width), y: Double(point.y / b.height))
+                }
+                self.onCodes(LabelFrame.readingOrder(codes))
             }
         }
 

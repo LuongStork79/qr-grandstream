@@ -2,6 +2,8 @@
 
 Camera sau tự nhận QR/mã vạch trong khung vàng, không cần bấm chụp. Chọn dự án → quét MAC → S/N → PWD (nếu có) → lưu. App chống trùng theo dự án và giữ dữ liệu chưa gửi trên iPhone. PWD lưu cục bộ bằng CryptoKit và Keychain của iPhone có mã khóa. CSV không xuất PWD.
 
+**Quét lô:** Chọn dự án → Mở camera quét cả tem → đưa cả 3 mã của một tem vào khung theo cùng chiều → kiểm tra S/N ở tem đầu rồi xác nhận mẫu. Sau đó chỉ cần đưa tem tiếp theo vào camera. App tự lưu, rung báo kết quả và xếp hàng đồng bộ; không chép đè MAC trùng. Thử trước trên một lô nhỏ và dùng quét từng mã cho tem khác mẫu. Để app mở khi chờ gửi; nếu mất mạng, app sẽ thử lại khi đang mở và lần sau quay lại. Apple Vision đọc nhiều barcode trong một khung, nhưng còn phụ thuộc tem và điều kiện camera thật.
+
 Google Sheets là tùy chọn; xem [hướng dẫn kết nối](GoogleSheets/CAI-DAT.md). Khi anh bật cài đặt này, PWD gửi qua HTTPS và hiển thị dạng đọc được trong Sheet riêng tư. Không thử bằng PWD thật trước khi kiểm tra quyền chia sẻ.
 
 ## Chạy thử trên iPhone
