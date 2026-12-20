@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import LocalAuthentication
 import UniformTypeIdentifiers
 import SwiftUI
@@ -26,6 +27,11 @@ struct InventoryView: View {
     @State private var camera = false
     @AppStorage("clg.batchLayouts") private var layoutsData = Data()
     @State private var batchProject: String?
+    @State private var batchPresented = false
+    @State private var torchEnabled = false
+    @State private var torchAvailable = false
+    @State private var previousIdleTimer: Bool?
+    @State private var manualAfterClose = false
     @State private var batchLayout: LabelLayout?
     @State private var batchReview: [String] = []
     @State private var proposedSerialSlot: Int?
@@ -61,63 +67,8 @@ struct InventoryView: View {
                     }
                 }
                 Section("Quét liên tục cả tem") {
-                    if let project = batchProject {
-                        if scenePhase == .active && batchReview.isEmpty {
-                            GeometryReader { proxy in
-                                ScannerCamera(wholeLabel: true, onCodes: receiveFrame, onError: {
-                                    let error = $0; stopBatch(); batchNotice = error
-                                })
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 14).stroke(.yellow, lineWidth: 2)
-                                        .frame(width: proxy.size.width * 0.86, height: proxy.size.height * 0.86)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .frame(height: 305)
-                            .overlay(alignment: .top) {
-                                if let duplicateMAC {
-                                    Label("MAC trùng: " + duplicateMAC, systemImage: "exclamationmark.triangle.fill")
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 7)
-                                        .background(.red, in: Capsule())
-                                        .padding(.top, 8)
-                                        .accessibilityHint("Thiết bị đã có trong dự án này. Không lưu thêm.")
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-                        if !batchReview.isEmpty, let macIndex = LabelFrame.macSlot(batchReview) {
-                            Text("Mẫu tem dự án " + project).font(.headline)
-                            if let value = LabelCode.mac(batchReview[macIndex]) { LabeledContent("MAC", value: value) }
-                            if let slot = proposedSerialSlot, batchReview.indices.contains(slot) {
-                                LabeledContent("S/N dự kiến", value: batchReview[slot])
-                                Text("Đối chiếu S/N với chữ trên tem. Nếu sai, đổi vị trí S/N và PWD trước khi bắt đầu.")
-                                    .font(.footnote)
-                                Button("Đổi vị trí S/N và PWD") {
-                                    proposedSerialSlot = batchReview.indices.first { $0 != macIndex && $0 != slot }
-                                }
-                                Button("Xác nhận mẫu và tự lưu") { confirmLayout() }
-                                    .disabled(LabelFrame.parse(batchReview, using: LabelLayout(macIndex: macIndex, serialIndex: slot)) == nil)
-                            }
-                            Button("Bỏ tem này, quét lại") { batchReview = []; proposedSerialSlot = nil }
-                        }
-                        Text("Phiên này: " + String(batchSaved) + " đã lưu · " + String(batchDuplicates) + " trùng")
-                            .font(.subheadline)
-                        if batchReview.isEmpty, batchLayout != nil {
-                            Button("Đổi mẫu cho tem khác") {
-                                batchLayout = nil
-                                frameGate = StableFrame()
-                                batchNotice = "Đưa tem mới vào khung và xác nhận lại vị trí S/N."
-                            }
-                        }
-                        Button("Dừng quét liên tục") { stopBatch() }
-                    } else {
-                        Button("Mở camera quét cả tem") { startBatch() }
-                            .disabled(camera || scanningProject != nil || !canWrite)
-                    }
+                    Button("Mở camera quét cả tem") { startBatch() }
+                        .disabled(camera || scanningProject != nil || !canWrite)
                     if !batchNotice.isEmpty { Text(batchNotice).font(.footnote) }
                 }
                 Section("Quét từng mã (dự phòng)") {
@@ -239,6 +190,9 @@ struct InventoryView: View {
                     }) { await sync() }
                 }
             }
+            .fullScreenCover(isPresented: $batchPresented, onDismiss: finishBatchDismiss) {
+                batchScreen
+            }
             .sheet(isPresented: $sheetSettings) {
                 ConnectionSettings(endpoint: $sheetEndpoint) { Task { await sync() } }
             }
@@ -248,10 +202,153 @@ struct InventoryView: View {
                 Text(visiblePWD ?? "")
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .background { visiblePWD = nil; revealAlert = false; frameGate = StableFrame() }
+                if phase == .background {
+                    visiblePWD = nil; revealAlert = false; frameGate = StableFrame(); torchEnabled = false
+                }
+                setScanAwake(phase == .active && batchPresented)
                 if phase == .active && !sheetEndpoint.isEmpty && !records.isEmpty { Task { await sync() } }
             }
         }
+    }
+
+    private var batchScreen: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                batchStats
+                if !batchReview.isEmpty {
+                    batchCalibration
+                } else {
+                    batchCameraView
+                }
+                Text(batchNotice.isEmpty ? "Đưa từng tem vào khung theo cùng một chiều." : batchNotice)
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, minHeight: 43)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 10)
+                HStack(spacing: 20) {
+                    if batchReview.isEmpty, batchLayout != nil {
+                        Button("Đổi mẫu tem", action: resetLayout)
+                    }
+                    Button("Quét từng mã") {
+                        manualAfterClose = true
+                        stopBatch()
+                    }
+                }
+                .font(.footnote)
+                .padding(.bottom, 7)
+            }
+            .padding(.horizontal, 10)
+            .navigationTitle(batchProject ?? "Quét cả tem")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Xong", action: stopBatch) }
+                if torchAvailable && batchReview.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            torchEnabled.toggle()
+                        } label: {
+                            Image(systemName: torchEnabled ? "flashlight.on.fill" : "flashlight.off.fill")
+                        }
+                        .accessibilityLabel(torchEnabled ? "Tắt đèn" : "Bật đèn")
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { setScanAwake(scenePhase == .active) }
+        .onDisappear { setScanAwake(false) }
+    }
+
+    private var batchStats: some View {
+        let waiting = records.filter {
+            $0.project?.lowercased() == batchProject?.lowercased() && $0.project != nil &&
+            $0.syncedEndpoint != sheetEndpoint && $0.conflictEndpoint != sheetEndpoint
+        }.count
+        let counts = sheetEndpoint.isEmpty ? "Chưa nối Sheet" : "Chờ gửi: " + String(waiting)
+        return HStack {
+            Text("Đã lưu: " + String(batchSaved))
+            Spacer()
+            Text("Trùng: " + String(batchDuplicates))
+            Spacer()
+            Text(counts)
+        }
+        .font(.footnote.monospacedDigit())
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+    }
+
+    private var batchCameraView: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .top) {
+                Color.black
+                if scenePhase == .active {
+                    ScannerCamera(wholeLabel: true, torchEnabled: torchEnabled, onCodes: receiveFrame, onError: {
+                        let message = $0
+                        stopBatch()
+                        batchNotice = message
+                    })
+                    RoundedRectangle(cornerRadius: 14).stroke(.yellow, lineWidth: 2)
+                        .frame(width: proxy.size.width * 0.86, height: proxy.size.height * 0.86)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .allowsHitTesting(false)
+                }
+                if let duplicateMAC {
+                    Label("MAC trùng: " + duplicateMAC, systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(.red, in: Capsule())
+                        .padding(.top, 8)
+                        .accessibilityHint("Thiết bị đã có trong dự án này. Không lưu thêm.")
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var batchCalibration: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let macIndex = LabelFrame.macSlot(batchReview) {
+                Text("Xác nhận mẫu tem").font(.headline)
+                if let value = LabelCode.mac(batchReview[macIndex]) {
+                    LabeledContent("MAC", value: value)
+                }
+                if let slot = proposedSerialSlot, batchReview.indices.contains(slot) {
+                    LabeledContent("S/N dự kiến", value: batchReview[slot])
+                    Text("Đối chiếu S/N trên tem. Giữ tem cùng chiều cho các máy tiếp theo.")
+                        .font(.footnote)
+                    Button("Đổi vị trí S/N và PWD") {
+                        proposedSerialSlot = batchReview.indices.first { $0 != macIndex && $0 != slot }
+                    }
+                    Button("Xác nhận mẫu và tự lưu") { confirmLayout() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(LabelFrame.parse(batchReview, using: LabelLayout(macIndex: macIndex, serialIndex: slot)) == nil)
+                }
+                Button("Bỏ tem này, quét lại") { batchReview = []; proposedSerialSlot = nil }
+            }
+            Spacer()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func setScanAwake(_ enabled: Bool) {
+        if enabled && previousIdleTimer == nil {
+            previousIdleTimer = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+        } else if !enabled, let previous = previousIdleTimer {
+            UIApplication.shared.isIdleTimerDisabled = previous
+            previousIdleTimer = nil
+        }
+    }
+
+    private func resetLayout() {
+        batchLayout = nil
+        frameGate = StableFrame()
+        duplicateMAC = nil
+        batchNotice = "Đưa tem mới vào khung và xác nhận lại vị trí S/N."
     }
 
     private func startBatch() {
@@ -259,6 +356,9 @@ struct InventoryView: View {
             batchNotice = "Nhập tên dự án trước khi quét."; return
         }
         batchProject = project
+        manualAfterClose = false
+        torchEnabled = false
+        torchAvailable = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)?.hasTorch == true
         let layouts = (try? JSONDecoder().decode([String: LabelLayout].self, from: layoutsData)) ?? [:]
         batchLayout = layouts[project.lowercased()]
         frameGate = StableFrame()
@@ -268,15 +368,30 @@ struct InventoryView: View {
         batchNotice = batchLayout == nil ?
             "Đưa cả 3 mã của một tem vào khung. Chỉ cần xác nhận mẫu đầu tiên." :
             "Đưa lần lượt từng tem vào khung theo cùng chiều. App tự lưu và tự gửi."
+        batchPresented = true
     }
 
     private func stopBatch() {
+        batchPresented = false
+        setScanAwake(false)
+        torchEnabled = false
         batchProject = nil
         batchReview = []
         proposedSerialSlot = nil
         frameGate = StableFrame()
         duplicateMAC = nil
         batchNotice = "Đã lưu " + String(batchSaved) + " thiết bị trong phiên. Có thể mở lại camera bất kỳ lúc nào."
+    }
+
+    private func finishBatchDismiss() {
+        if batchProject != nil { stopBatch() }
+        if manualAfterClose {
+            manualAfterClose = false
+            guard let project = ProjectName.parse(activeProject) else { return }
+            scanningProject = project
+            mode = .mac
+            camera = true
+        }
     }
 
     private func receiveFrame(_ values: [String]) {

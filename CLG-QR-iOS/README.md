@@ -10,3 +10,7 @@ Google Sheets là tùy chọn; xem [hướng dẫn kết nối](GoogleSheets/CAI
 Mở `CLGQR.xcodeproj` trên Mac, chọn Team và iPhone thật rồi Run. Hoặc dùng IPA chưa ký từ GitHub Actions với phương thức ký hợp lệ. Không có khóa ký hay khóa đồng bộ trong kho mã.
 
 Kiểm tra với tem giả: cấp quyền camera, lần lượt đưa từng mã vào khung, xác nhận thiết bị, quét MAC trùng trong cùng dự án, ngắt mạng thử lưu rồi kết nối lại. Kiểm tra PWD và các giá trị có số 0 đầu trong tab Google Sheets. Thiết bị cũ từ bản offline không tự chuyển vào dự án mới.
+
+
+## Màn hình quét lô
+Luồng thao tác tham chiếu [GWN của Grandstream](https://documentation.grandstream.com/knowledge-base/gwn-management-platforms-user-guide/#add-a-device-to-gdms-networking): camera toàn màn hình, đưa tem vào khung, nút đèn và lối quét từng mã. CLG QR Kho giữ dự án, S/N và đồng bộ vào Sheet đã kết nối; không thêm thiết bị vào dịch vụ GWN. Trong phiên quét, màn hình không tự khóa khi app đang hiện. Tắt chế độ quét hoặc rời app để trở lại cách khóa màn hình trước đó. Giữ chữ trên tem cùng chiều để vị trí S/N và PWD không bị đảo.

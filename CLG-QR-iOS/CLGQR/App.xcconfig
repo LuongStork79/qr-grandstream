@@ -8,5 +8,5 @@ INFOPLIST_KEY_NSCameraUsageDescription = Quét mã MAC và S/N trên tem thiết
 INFOPLIST_KEY_UILaunchScreen_Generation = YES
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait
 INFOPLIST_KEY_NSFaceIDUsageDescription = Xác thực trước khi xem PWD của thiết bị.
-MARKETING_VERSION = 0.3.1
-CURRENT_PROJECT_VERSION = 4
+MARKETING_VERSION = 0.4.0
+CURRENT_PROJECT_VERSION = 5

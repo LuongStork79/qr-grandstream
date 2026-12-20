@@ -18,6 +18,7 @@ final class PreviewSurface: UIView {
 
 struct ScannerCamera: UIViewRepresentable {
     var wholeLabel = false
+    var torchEnabled = false
     let onCodes: ([String]) -> Void
     let onError: (String) -> Void
 
@@ -27,12 +28,14 @@ struct ScannerCamera: UIViewRepresentable {
         view.cameraLayer.videoGravity = .resizeAspectFill
         view.cameraLayer.session = context.coordinator.session
         context.coordinator.open(view)
+        context.coordinator.setTorch(torchEnabled)
         return view
     }
 
     func updateUIView(_ uiView: PreviewSurface, context: Context) {
         context.coordinator.onCodes = onCodes
         context.coordinator.onError = onError
+        context.coordinator.setTorch(torchEnabled)
     }
     static func dismantleUIView(_ uiView: PreviewSurface, coordinator: Coordinator) { coordinator.close() }
     func makeCoordinator() -> Coordinator { Coordinator(wholeLabel: wholeLabel, onCodes: onCodes, onError: onError) }
@@ -45,6 +48,9 @@ struct ScannerCamera: UIViewRepresentable {
         private var lastVisionSample: TimeInterval = 0
         private weak var view: PreviewSurface?
         private var active = false
+        private var lastTorchRequest: Bool?
+        private var torchRequestedOnWorker = false
+        private var rearDevice: AVCaptureDevice?
         var onCodes: ([String]) -> Void
         var onError: (String) -> Void
 
@@ -88,6 +94,7 @@ struct ScannerCamera: UIViewRepresentable {
                     onErrorLater("Không tìm thấy camera sau. Hãy thử trên iPhone thật.")
                     return
                 }
+                rearDevice = device
                 session.addInput(input)
                 if wholeLabel {
                     let output = AVCaptureVideoDataOutput()
@@ -116,6 +123,7 @@ struct ScannerCamera: UIViewRepresentable {
                 }
                 session.commitConfiguration()
                 session.startRunning()
+                applyTorch()
             }
         }
 
@@ -123,8 +131,35 @@ struct ScannerCamera: UIViewRepresentable {
             active = false
             view = nil
             worker.async { [self] in
+                torchRequestedOnWorker = false
+                applyTorch()
                 if session.isRunning { session.stopRunning() }
+                rearDevice = nil
             }
+        }
+
+        func setTorch(_ enabled: Bool) {
+            guard lastTorchRequest != enabled else { return }
+            lastTorchRequest = enabled
+            worker.async { [self] in
+                torchRequestedOnWorker = enabled
+                applyTorch()
+            }
+        }
+
+        private func applyTorch() {
+            guard let device = rearDevice, device.hasTorch, device.isTorchAvailable else { return }
+            let mode: AVCaptureDevice.TorchMode = torchRequestedOnWorker ? .on : .off
+            guard device.isTorchModeSupported(mode), device.torchMode != mode else { return }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+                if torchRequestedOnWorker {
+                    try device.setTorchModeOn(level: 0.5)
+                } else {
+                    device.torchMode = .off
+                }
+            } catch { }
         }
 
         func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
