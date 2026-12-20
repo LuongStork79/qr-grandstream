@@ -148,6 +148,21 @@ struct InventoryView: View {
 
     private var dashboard: some View {
         List {
+            Section {
+                HStack(spacing: 13) {
+                    Image("BrandLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("CLG QR Kho").font(.headline)
+                        Text("Kiểm kê thiết bị theo dự án").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
             projectPicker
             Section("Thống kê từ iPhone này") {
                 metric("Tổng thiết bị", selectedDevices.count, "shippingbox.fill", clgBlue)
