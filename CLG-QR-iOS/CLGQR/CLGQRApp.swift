@@ -349,7 +349,7 @@ struct InventoryView: View {
             } header: {
                 Text("Xuất báo cáo")
             } footer: {
-                Text("Xuất toàn bộ thiết bị đã có trên iPhone này trong dự án đang chọn, không phụ thuộc bộ lọc ở tab Thiết bị. Không gồm PWD.")
+                Text("Xuất toàn bộ thiết bị đã có trên iPhone này trong dự án đang chọn, không phụ thuộc bộ lọc ở tab Thiết bị. Không gồm PWD. File giữ số liệu tại lúc tạo; bấm tạo lại để lấy số mới.")
             }
         }
     }
@@ -718,7 +718,6 @@ struct InventoryView: View {
         try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(next).write(to: database, options: [.atomic, .completeFileProtection])
         records = next
-        clearReportExports()
     }
 
     private func save() {
